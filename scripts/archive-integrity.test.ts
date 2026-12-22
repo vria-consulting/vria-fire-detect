@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readArchive } from "../src/lib/archive-reader";
+import { readArchive, readFullArchive } from "../src/lib/archive-reader";
 import { periodStats } from "../src/lib/observatory";
 import { GET as exportCsv } from "../src/app/opendata/feux.csv/route";
 import { getFireBySlug } from "../src/lib/firearchive";
@@ -17,25 +17,35 @@ test("complete datasets, failure semantics, and unbiased earliness", async (t) =
     if (oldKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY; else process.env.SUPABASE_SERVICE_ROLE_KEY = oldKey;
   });
   const rows = Array.from({ length: 20005 }, (_, i) => ({
-    slug: `event-${String(i).padStart(6, "0")}`, first_seen: "2026-08-10T00:00:00Z", last_seen: "2026-08-10T01:00:00Z",
+    // Digits, every initial letter, and slugs equal to a range bound ("b", "c"…).
+    slug: i < 26 ? String.fromCharCode(97 + i) : `${"0abcdefghijklmnopqrstuvwxyz"[i % 27]}-event-${String(i).padStart(6, "0")}`, first_seen: "2026-08-10T00:00:00Z", last_seen: "2026-08-10T01:00:00Z",
     country: i % 2 ? "FR" : "BR", status: "ended", detections: 20, aircraft: [], post_count: 0,
     max_frp: i, lat: 1, lon: 2, viirs: 20, goes: 0, mtg: 0,
-  }));
+  })).sort((a, b) => (a.slug < b.slug ? -1 : 1));
   let fail = false;
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
     const u = new URL(String(input));
     assert.equal(u.hostname, "archive.invalid");
-    const cursor = u.searchParams.get("slug")?.slice(3) ?? "";
+    const bounds = u.searchParams.getAll("slug");
+    const bound = (op: string) => bounds.find((b) => b.startsWith(`${op}.`))?.slice(op.length + 1);
+    const cursor = bound("gt") ?? "", from = bound("gte") ?? "", to = bound("lt");
     if (fail && cursor) return new Response("upstream failure", { status: 503 });
     const country = u.searchParams.get("country")?.slice(3);
     assert.ok(u.searchParams.get("created_at"), "freeze new inserts at read start");
     assert.equal(u.searchParams.get("order"), "slug.asc");
-    return Response.json(rows.filter((r) => r.slug > cursor && (!country || r.country === country)).slice(0, 700));
+    return Response.json(rows.filter((r) => r.slug > cursor && r.slug >= from && (to === undefined || r.slug < to) && (!country || r.country === country)).slice(0, 700));
   });
   await t.test("reader exceeds both old ceilings and tolerates upstream pages below 1000", async () => {
     const result = await readArchive<{slug:string}>("select=slug");
     assert.equal(result.length, 20005);
     assert.equal(new Set(result.map((r) => r.slug)).size, 20005);
+  });
+  await t.test("parallel full read returns every row once, in slug order", async () => {
+    const result = await readFullArchive<{slug:string}>("select=slug");
+    assert.deepEqual(result.map((r) => r.slug), rows.map((r) => r.slug));
+    const csv = await exportCsv(new Request("https://kanari.io/opendata/feux.csv"));
+    assert.equal(csv.headers.get("X-Kanari-Record-Count"), "20005");
+    assert.equal((await csv.text()).trim().split("\n").length - 1, 20005);
   });
   await t.test("monthly statistics and their filtered CSV agree", async () => {
     const stats = await periodStats("2026-08-01", "2026-09-01");
