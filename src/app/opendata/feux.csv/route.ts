@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { readArchive, archiveConfigured } from "@/lib/archive-reader";
+import { readArchive, readFullArchive, archiveConfigured } from "@/lib/archive-reader";
 import type { ArchivedFire } from "@/lib/firearchive";
 import { ARCHIVE_START, monthRange } from "@/lib/observatory";
 
@@ -14,6 +14,10 @@ const COLS = [
   "admin", "country", "dept_code", "detections", "viirs", "goes", "mtg",
   "max_frp_mw", "confidence", "witness_posts", "aircraft_observed",
 ] as const;
+
+// Only what the CSV needs: the reads dominate the response time.
+const SELECT =
+  "slug,first_seen,last_seen,status,lat,lon,place,admin,country,dept_code,detections,viirs,goes,mtg,max_frp,confidence,post_count,aircraft";
 
 function esc(v: unknown): string {
   const s = v == null ? "" : String(v);
@@ -33,7 +37,8 @@ export async function GET(request: Request) {
   const to = range?.toIso ?? new Date().toISOString();
   let fires: ArchivedFire[];
   try {
-    fires = await readArchive<ArchivedFire>(`select=*&first_seen=gte.${encodeURIComponent(from)}&first_seen=lt.${encodeURIComponent(to)}${country ? `&country=eq.${country.toUpperCase()}` : ""}`);
+    const query = `select=${SELECT}&first_seen=gte.${encodeURIComponent(from)}&first_seen=lt.${encodeURIComponent(to)}${country ? `&country=eq.${country.toUpperCase()}` : ""}`;
+    fires = month || country ? await readArchive<ArchivedFire>(query) : await readFullArchive<ArchivedFire>(query);
   } catch {
     return new NextResponse("Archive temporarily unavailable. Please retry.", { status: 503, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
   }
